@@ -1,0 +1,12 @@
+{
+  "name": "nightshelf-store",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "affiliate-store-db",
+      "database_id": "4ba0dc28-45d0-4c4e-8bff-48d8bea25fa4"
+    }
+  ]
+}

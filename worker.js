@@ -159,6 +159,17 @@ async function api(req, env, path) {
     await env.DB.prepare("DELETE FROM products WHERE id=?").bind(Number(b.id)).run();
     return J({ ok: true });
   }
+  if (path === "/api/admin/stats" && req.method === "GET") {
+    const u = new URL(req.url);
+    const days = Math.min(90, Math.max(1, Math.floor(Number(u.searchParams.get("days"))) || 14));
+    const pid = Math.floor(Number(u.searchParams.get("product"))) || 0;
+    const since = "date(created_at,'+1 hour') >= date('now','+1 hour','-" + (days - 1) + " days')";
+    const daily = pid
+      ? await env.DB.prepare("SELECT date(created_at,'+1 hour') AS d, COUNT(*) AS n FROM clicks WHERE " + since + " AND product_id=? GROUP BY d").bind(pid).all()
+      : await env.DB.prepare("SELECT date(created_at,'+1 hour') AS d, COUNT(*) AS n FROM clicks WHERE " + since + " GROUP BY d").all();
+    const rank = await env.DB.prepare("SELECT product_id, COUNT(*) AS n FROM clicks WHERE " + since + " GROUP BY product_id ORDER BY n DESC LIMIT 10").all();
+    return J({ days: daily.results, rank: rank.results });
+  }
   return J({ error: "Not found" }, 404);
 }
 
@@ -176,10 +187,10 @@ async function call(path,body){
 function logout(){sessionStorage.removeItem("pw");pw="";$("panel").hidden=true;$("login").hidden=false}
 async function login(){pw=$("pw").value;try{await call("/api/admin/products");sessionStorage.setItem("pw",pw);$("login").hidden=true;$("panel").hidden=false;load()}catch(e){$("lmsg").textContent=e.message}}
 async function load(){
-  items=await call("/api/admin/products");
+  items=await call("/api/admin/products");fillSel();
   $("list").innerHTML=items.length?items.map(function(p){
     return '<div class="row"><div><b>'+esc(p.name)+'</b><br><small>'+(p.active?'Live':'Hidden')+' | '+p.clicks+' clicks | '+esc(p.price)+'</small><br><small>'+location.origin+'/p/'+esc(p.slug)+'</small></div><div class="acts"><button class="btn ghost" onclick="edit('+p.id+')">Edit</button><button class="btn ghost" onclick="copyLink(\''+esc(p.slug)+'\')">Copy link</button><button class="btn ghost" onclick="del('+p.id+')">Delete</button></div></div>'
-  }).join(""):"<p>No products yet. Add one above.</p>"}
+  }).join(""):"<p>No products yet. Add one above.</p>";stats()}
 function copyLink(s){var u=location.origin+"/p/"+s;if(navigator.clipboard){navigator.clipboard.writeText(u)}msg("Link copied: "+u)}
 function drawImgs(){$("imgs").innerHTML=imgs.map(function(d,i){return '<div class="th"><img src="'+d+'"><button type="button" onclick="rmImg('+i+')">x</button></div>'}).join("")}
 function rmImg(i){imgs.splice(i,1);drawImgs()}
@@ -193,6 +204,26 @@ async function save(){
     msg("Saved."+(r.slug?" Your link: "+location.origin+"/p/"+r.slug:""));reset();load()
   }catch(e){msg(e.message,true)}}
 async function del(id){if(!confirm("Delete this product and its click history?"))return;await call("/api/admin/delete",{id:id});load()}
+
+var days=14;
+function fillSel(){var s=$("sp"),v=s.value;s.innerHTML='<option value="0">All products</option>'+items.map(function(p){return '<option value="'+p.id+'">'+esc(p.name)+'</option>'}).join("");if(items.some(function(p){return String(p.id)===v}))s.value=v}
+function setDays(n){days=n;[7,14,30].forEach(function(x){$("d"+x).className=x===n?"btn":"btn ghost"});stats()}
+async function stats(){
+  var pid=$("sp").value,d=await call("/api/admin/stats?days="+days+"&product="+pid),map={},arr=[],tot=0,best=0,i;
+  d.days.forEach(function(x){map[x.d]=x.n});
+  var now=Date.now()+3600000;
+  for(i=days-1;i>=0;i--){var k=new Date(now-i*86400000).toISOString().slice(0,10),n=map[k]||0;tot+=n;if(n>best)best=n;arr.push({k:k,n:n})}
+  var half=Math.floor(days/2),a=0,b=0;
+  arr.forEach(function(x,j){if(j<days-half)a+=x.n;else b+=x.n});
+  var trend=tot===0?"No clicks yet":(b>a*1.2?"Going up":(b<a*0.8?"Slowing down":"Steady"));
+  var W=300,H=110,bw=W/arr.length;
+  var bars=arr.map(function(x,j){var h=Math.round(x.n/Math.max(best,1)*H);return '<rect x="'+(j*bw+1)+'" y="'+(H-h)+'" width="'+Math.max(bw-2,1)+'" height="'+Math.max(h,x.n?2:0)+'" rx="2" fill="#2a3cff"><title>'+x.k+': '+x.n+' clicks</title></rect>'}).join("");
+  $("chart").innerHTML='<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+bars+'</svg>';
+  $("axis").innerHTML='<span>'+arr[0].k.slice(5)+'</span><span>'+arr[arr.length-1].k.slice(5)+'</span>';
+  $("sums").innerHTML='<div class="sum"><b>'+arr[arr.length-1].n+'</b><small>Today</small></div><div class="sum"><b>'+tot+'</b><small>Last '+days+' days</small></div><div class="sum"><b>'+best+'</b><small>Best day</small></div><div class="sum"><b>'+trend+'</b><small>Trend</small></div>';
+  if(pid!=="0"){$("rank").innerHTML="";return}
+  var top=d.rank.length?d.rank[0].n:1;
+  $("rank").innerHTML=d.rank.length?'<h3 style="margin-top:16px">Top products</h3>'+d.rank.map(function(r){var p=items.find(function(x){return x.id===r.product_id});return '<div class="rk"><span style="width:38%">'+esc(p?p.name:"Deleted product")+'</span><i style="width:'+Math.max(4,Math.round(r.n/top*40))+'%"></i><b>'+r.n+'</b></div>'}).join(""):""}
 if(pw){call("/api/admin/products").then(function(){$("login").hidden=true;$("panel").hidden=false;load()}).catch(function(){})}
 `;
 
@@ -210,6 +241,12 @@ textarea{min-height:150px}
 .th button{position:absolute;top:-6px;right:-6px;background:var(--coral);color:#fff;border:0;border-radius:50%;width:22px;height:22px;cursor:pointer}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 #msg{margin-top:12px;word-break:break-all}
+select{background:#eef0f6;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px;font:inherit;max-width:100%}
+.sums{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin:14px 0}
+.sum{background:#eef0f6;border-radius:10px;padding:10px}.sum b{display:block;font-size:1.3rem}.sum small{color:var(--muted)}
+#chart svg{height:140px;width:100%;display:block;background:#f8f9fc;border-radius:10px}
+#axis{display:flex;justify-content:space-between;color:var(--muted);font-size:.8rem;margin-top:4px}
+.rk{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:.9rem}.rk i{display:block;height:8px;background:#6b4eff;border-radius:4px}
 `;
 
 function adminPage() {
@@ -217,6 +254,7 @@ function adminPage() {
 <main class="wrap">
 <div id="login" class="box"><h2>Admin login</h2><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password"><p id="lmsg" style="color:#ff6b6b;margin-top:8px"></p><br><button class="btn" onclick="login()">Log in</button></div>
 <div id="panel" hidden>
+<div class="box"><h2>Performance</h2><div class="acts"><select id="sp" onchange="stats()"><option value="0">All products</option></select><button id="d7" class="btn ghost" onclick="setDays(7)">7 days</button><button id="d14" class="btn" onclick="setDays(14)">14 days</button><button id="d30" class="btn ghost" onclick="setDays(30)">30 days</button></div><div id="sums" class="sums"></div><div id="chart"></div><div id="axis"></div><div id="rank"></div></div>
 <div class="box"><h2 id="ftitle">Add a product</h2><input type="hidden" id="pid">
 <label for="name">Product name</label><input id="name" type="text">
 <div class="two"><div><label for="price">Price (what shoppers pay)</label><input id="price" type="text" placeholder="₦28,090"></div><div><label for="old">Old price (optional)</label><input id="old" type="text" placeholder="₦58,306"></div></div>
